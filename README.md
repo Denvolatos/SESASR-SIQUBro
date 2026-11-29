@@ -16,7 +16,7 @@ TurtleBot3 in simulation and on the real robot: Bump&Go, EKF localization, DWA n
 | Report | Topic | Labs (course schedule) | Package | Deadline | Status |
 |---|---|---|---|---|---|
 | **R01** | Bump&Go controller | Lab 2–4 | [`lab02_pkg`](src/lab02_pkg) | 2026-11-09 | ✅ Submitted |
-| **R02** | EKF localization with landmarks | Lab 5–7 (lab guide "Lab 04-05-06") | [`lab04_pkg`](src/lab04_pkg) | 2026-11-30 | 🟡 Experiments done (simulation + real robot), report in progress |
+| **R02** | EKF localization with landmarks | Lab 5–7 (lab guide "Lab 04-05-06") | [`lab04_pkg`](src/lab04_pkg) | 2026-11-30 | ✅ Submitted |
 | **R03** | DWA obstacle avoidance and target following | Lab 8–10 (lab guide "07-08-09") | [`lab07_pkg`](src/lab07_pkg) | 2027-01-08 | 🟡 Simulation done, real robot on 3/12 and 17/12 |
 
 > The package names follow the lab guides: `lab02_pkg` is required by the Lab02 guide, `lab04_pkg` follows the EKF guide "Lab 04-05-06" and `lab07_pkg` follows the DWA guide "07-08-09".
