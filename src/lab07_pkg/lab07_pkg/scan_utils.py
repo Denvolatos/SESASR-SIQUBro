@@ -74,7 +74,7 @@ def _effective_bounds(
     return eff_min, eff_max
 
 
-def median3_filter(ranges: Sequence[float]) -> np.ndarray:
+def median3_filter(ranges: Sequence[float], min_valid: float = -math.inf) -> np.ndarray:
     """
     Apply a 3-point circular median filter across a 360-degree LiDAR scan.
 
@@ -89,6 +89,12 @@ def median3_filter(ranges: Sequence[float]) -> np.ndarray:
     Trade-off: any physical obstacle spanning only a single ray width is
     filtered out (~8 mm wide at 0.3 m range, ~2.7 cm at 1.0 m for a ~230-ray
     360-degree scan), so arena boxes, walls, and human legs are unaffected.
+
+    Rays below min_valid (e.g. the 0.0 dropouts of the LDS-02) never take
+    part in a median and are left unchanged. A valid ray next to such a
+    dropout is not filtered (it keeps its value), so a valid ray between two
+    zeros, or an obstacle edge next to a zero, is never erased; the upper
+    median is used only when the missing neighbor is open space (+inf or NaN).
     """
     raw = np.asarray(ranges, dtype=np.float64)
     n = raw.shape[0]
@@ -97,9 +103,14 @@ def median3_filter(ranges: Sequence[float]) -> np.ndarray:
 
     left = np.roll(raw, 1)
     right = np.roll(raw, -1)
-    c_fin = np.isfinite(raw)
-    l_fin = np.isfinite(left)
-    r_fin = np.isfinite(right)
+    with np.errstate(invalid='ignore'):
+        ok = np.isfinite(raw) & (raw >= min_valid)
+    open_space = np.isposinf(raw) | np.isnan(raw)
+    c_fin = ok
+    l_fin = np.roll(ok, 1)
+    r_fin = np.roll(ok, -1)
+    l_open = np.roll(open_space, 1)
+    r_open = np.roll(open_space, -1)
 
     out = raw.copy()
 
@@ -108,12 +119,12 @@ def median3_filter(ranges: Sequence[float]) -> np.ndarray:
     if np.any(m3):
         out[m3] = np.median(np.vstack((left[m3], raw[m3], right[m3])), axis=0)
 
-    # Center + exactly one finite neighbor -> upper median (max of the 2 finite rays)
-    m2_l = c_fin & l_fin & (~r_fin)
+    # Center + one valid neighbor, other side open space -> upper median (max of the 2)
+    m2_l = c_fin & l_fin & (~r_fin) & r_open
     if np.any(m2_l):
         out[m2_l] = np.maximum(left[m2_l], raw[m2_l])
 
-    m2_r = c_fin & (~l_fin) & r_fin
+    m2_r = c_fin & (~l_fin) & r_fin & l_open
     if np.any(m2_r):
         out[m2_r] = np.maximum(raw[m2_r], right[m2_r])
 
@@ -147,7 +158,7 @@ def clean_scan_ranges(
         return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64), eff_max
 
     if config.scan_median_filter:
-        raw = median3_filter(raw)
+        raw = median3_filter(raw, min_valid=eff_min)
 
     angles = float(angle_min) + np.arange(n, dtype=np.float64) * float(angle_increment)
     cleaned = raw.copy()
