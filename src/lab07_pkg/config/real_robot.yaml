@@ -16,7 +16,7 @@ dwa_node:
     w_samples: 21               # odd count so exact w=0.0 is included
     # Real robot defaults to last_cmd so static friction at low initial v (0.027 m/s) cannot stall
     window_source: "last_cmd"   # "last_cmd" on real robot; "odom" in sim
-    enable_recovery_spin: false # optional in-place spin if all paths collide
+    enable_recovery_spin: true  # in-place spin if all paths collide (12/3: needed to round obstacles)
     recovery_ang_vel: 0.4       # [rad/s]
     max_stamp_skew_sec: 0.5     # [s] clock-skew guard for landmark/odom matching
 
@@ -36,6 +36,18 @@ dwa_node:
     weight_target: 0.35         # delta (Task 2/3 follow mode)
     obstacle_max_dist: 1.0      # [m]
     obs_norm_min_span: 0.05     # [m] avoid min-max noise amplification in narrow corridors
+
+    # 12/3 real-robot fix: with the original scoring the robot drove straight at any
+    # obstacle on the goal line and stopped ~0.45 m in front of it (goal5-11 bags).
+    # Verified offline: 38/38 random box scenes with LiDAR noise, 7/7 replays of the
+    # 12/3 obstacle layouts (original: 0/38, 0/7). sim.yaml keeps the original scoring.
+    heading_norm: "absolute"    # (pi - |err|)/pi instead of min-max over the window
+    obs_score_mode: "free_ray"  # free distance ahead of each rollout end pose
+    free_ray_length: 1.5        # [m]
+    free_ray_margin: 0.25       # [m] wide corridor = planning radius + this
+    free_ray_blend: 0.7         # 0.7 free-ray + 0.3 comfort clearance
+    band_slack: 0.02            # [m] let the robot round a corner inside the margin band
+    goal_escape: true           # stuck > stuck_time_sec in goal mode -> head for open space
 
     # Task 2/3 follow-mode shaping
     slowdown_dist_threshold: 1.2  # [m]
