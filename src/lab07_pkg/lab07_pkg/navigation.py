@@ -83,6 +83,10 @@ class NavConfig:
     recovery_exit_dist: float = 0.3           # [m] travel distance to exit stuck recovery
     recovery_exit_margin: float = 0.2         # [m] exit recovery if dist <= desired + margin
     recovery_max_sec: float = 5.0             # [s] max duration of one stuck recovery episode
+    # Goal mode: when v stays below stuck_vel_thresh for stuck_time_sec away from the goal,
+    # drive towards the most open direction (heading term ignored) until the robot has
+    # moved recovery_exit_dist or recovery_max_sec elapsed. False = original behaviour.
+    goal_escape: bool = False
     lost_dist: float = 3.0                    # [m] distance threshold for Lost detection
     lost_dist_time_sec: float = 10.0          # [s] continuous time > lost_dist to report Lost
     target_id: int = -1                       # landmark id to follow (-1 = nearest)
@@ -245,6 +249,7 @@ class NavigationManager:
         self.stuck_recovery_active: bool = False
         self.stuck_recovery_start_time: Optional[float] = None
         self.stuck_recovery_start_pose: Optional[np.ndarray] = None
+        self.goal_escape_active: bool = False
         self.far_since: Optional[float] = None
         self.lost_reported: bool = False
 
@@ -298,6 +303,7 @@ class NavigationManager:
         self.stuck_recovery_active = False
         self.stuck_recovery_start_time = None
         self.stuck_recovery_start_pose = None
+        self.goal_escape_active = False
         self.far_since = None
         self.lost_reported = False
         self.dwa.reset_margin_band()
@@ -326,6 +332,8 @@ class NavigationManager:
         self.goal_odom = np.array(coords, dtype=np.float64)
         self.active = True
         self.step_count = 0
+        self.stuck_since = None
+        self.goal_escape_active = False
         return True, (
             f'Accepted goal ({coords[0]:.3f}, {coords[1]:.3f}) '
             f"in '{self.nav_cfg.odom_frame}' (from '{info}')"
@@ -708,6 +716,31 @@ class NavigationManager:
                     info_notes.append(f'Exiting follow stuck recovery ({exit_reason})')
             use_progress = self.stuck_recovery_active
 
+        # 5b. Goal-mode escape exit check
+        goal_escape_now = False
+        if self.nav_cfg.mode == 'goal' and self.nav_cfg.goal_escape and self.goal_escape_active:
+            moved = (
+                float(np.linalg.norm(self.robot_pose[:2] - self.stuck_recovery_start_pose))
+                if self.stuck_recovery_start_pose is not None
+                else 0.0
+            )
+            elapsed = (
+                float(now_sec) - self.stuck_recovery_start_time
+                if self.stuck_recovery_start_time is not None
+                else 0.0
+            )
+            if (
+                moved >= self.nav_cfg.recovery_exit_dist
+                or elapsed >= self.nav_cfg.recovery_max_sec
+            ):
+                self.goal_escape_active = False
+                self.stuck_since = None
+                info_notes.append(
+                    f'Exiting goal escape (moved {moved:.2f} m in {elapsed:.1f} s)'
+                )
+            else:
+                goal_escape_now = True
+
         # 6. Use odom-frame obstacles projected at scan timestamp
         if self.cached_obstacles_odom is not None:
             obstacles = self.cached_obstacles_odom
@@ -732,8 +765,29 @@ class NavigationManager:
             allow_stop_zone_escape=allow_escape,
             heading_goal=heading_goal,
             use_progress_recovery=use_progress,
+            goal_escape=goal_escape_now,
         )
         self.last_cmd_vel = decision.cmd_vel.copy()
+
+        # 6b. Goal-mode stuck detection -> escape entry
+        if (
+            self.nav_cfg.mode == 'goal'
+            and self.nav_cfg.goal_escape
+            and not self.goal_escape_active
+        ):
+            if float(decision.cmd_vel[0]) < self.nav_cfg.stuck_vel_thresh:
+                if self.stuck_since is None:
+                    self.stuck_since = float(now_sec)
+                elif float(now_sec) - self.stuck_since >= self.nav_cfg.stuck_time_sec:
+                    self.goal_escape_active = True
+                    self.stuck_recovery_start_time = float(now_sec)
+                    self.stuck_recovery_start_pose = self.robot_pose[:2].copy()
+                    self.stuck_since = None
+                    info_notes.append(
+                        f'Entering goal escape (stuck, dist={dist_to_goal:.2f} m)'
+                    )
+            else:
+                self.stuck_since = None
 
         # 7. Follow-mode stuck-recovery entry check
         if self.nav_cfg.mode == 'follow' and not self.stuck_recovery_active:

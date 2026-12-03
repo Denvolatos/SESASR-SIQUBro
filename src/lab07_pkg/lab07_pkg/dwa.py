@@ -54,6 +54,10 @@ class DWAConfig:
     collision_tol: float = 0.18    # [m] minimum surface clearance for hard stop
     planning_margin: float = 0.10  # [m] extra buffer for DWA planning over hard stop
     band_floor_buffer: float = 0.03  # [m] margin-band lower floor above hard stop
+    # Inside the margin band, allow candidates whose clearance dips at most this much below
+    # the band entry distance (never below the band floor), so the robot can round a corner
+    # instead of freezing a few millimetres inside the band. 0.0 = original behaviour.
+    band_slack: float = 0.0          # [m]
     enable_recovery_spin: bool = False  # optional in-place spin when all paths collide
     recovery_ang_vel: float = 0.4  # [rad/s] recovery spin rate when enabled
 
@@ -63,6 +67,20 @@ class DWAConfig:
     weight_target: float = 0.35    # delta (Task 2 follow mode only)
     obstacle_max_dist: float = 1.0  # [m] saturation cap for obstacle score
     obs_norm_min_span: float = 0.05  # [m] skip min-max stretch when clearance span < this
+    # Goal-mode obstacle term. 'clearance' (original): min distance to obstacles along the
+    # rollout, capped at obstacle_max_dist. 'free_ray': free distance ahead of the rollout's
+    # end pose along its end heading (corridor of planning radius), capped at free_ray_length.
+    # 'clearance' rewards slowing down in front of a blocking obstacle; 'free_ray' rewards
+    # turning towards open space, so the robot starts going around while still far away.
+    obs_score_mode: str = 'clearance'
+    free_ray_length: float = 1.5   # [m]
+    free_ray_margin: float = 0.15  # [m] extra corridor half-width over planning radius
+    free_ray_blend: float = 1.0    # share of free-ray in the obstacle term; rest = clearance
+    # Goal-mode heading term normalisation. 'minmax' (original) stretches the heading
+    # scores of the sampled window to [0, 1], so an 11 deg difference already costs the
+    # full weight and the robot never turns away from an obstacle on the goal line.
+    # 'absolute' uses (pi - |err|) / pi, so small deviations cost little.
+    heading_norm: str = 'minmax'
 
     # Task 2 (dynamic goal following) parameters
     follow_mode: bool = False
@@ -82,8 +100,24 @@ class DWAConfig:
             raise ValueError('slowdown_dist_threshold must be positive')
         if self.desired_target_dist <= 0.0:
             raise ValueError('desired_target_dist must be positive')
+        if self.heading_norm not in ('minmax', 'absolute'):
+            raise ValueError(
+                f"heading_norm must be 'minmax' or 'absolute', got {self.heading_norm}"
+            )
+        if self.obs_score_mode not in ('clearance', 'free_ray'):
+            raise ValueError(
+                f"obs_score_mode must be 'clearance' or 'free_ray', got {self.obs_score_mode}"
+            )
+        if not (0.0 <= self.free_ray_blend <= 1.0):
+            raise ValueError(f'free_ray_blend must be in [0, 1], got {self.free_ray_blend}')
+        if self.free_ray_margin < 0.0:
+            raise ValueError(f'free_ray_margin must be >= 0, got {self.free_ray_margin}')
+        if self.free_ray_length <= 0.0:
+            raise ValueError(f'free_ray_length must be positive, got {self.free_ray_length}')
         if self.obs_norm_min_span < 0.0:
             raise ValueError(f'obs_norm_min_span must be >= 0, got {self.obs_norm_min_span}')
+        if self.band_slack < 0.0:
+            raise ValueError(f'band_slack must be >= 0, got {self.band_slack}')
         if not (0.0 <= self.band_floor_buffer < self.planning_margin):
             raise ValueError(
                 f'band_floor_buffer ({self.band_floor_buffer}) must satisfy '
@@ -325,6 +359,41 @@ class DWAController:
         clearance = np.minimum(min_dists, self.cfg.obstacle_max_dist)
         return clearance, colliding
 
+    def _ray_free_distance(
+        self, paths: np.ndarray, obstacles: np.ndarray, radius: float
+    ) -> np.ndarray:
+        """Free travel distance along each end heading before a corridor of `radius` hits."""
+        ex = paths[:, -1, 0][:, np.newaxis]
+        ey = paths[:, -1, 1][:, np.newaxis]
+        th = paths[:, -1, 2][:, np.newaxis]
+        ux = np.cos(th)
+        uy = np.sin(th)
+        rx = obstacles[np.newaxis, :, 0] - ex
+        ry = obstacles[np.newaxis, :, 1] - ey
+        along = rx * ux + ry * uy
+        perp = np.abs(rx * uy - ry * ux)
+        blocked = (perp < radius) & (along > -radius)
+        hit = along - np.sqrt(np.maximum(radius * radius - perp * perp, 0.0))
+        hit = np.where(blocked, np.maximum(hit, 0.0), np.inf)
+        return np.minimum(np.min(hit, axis=1), self.cfg.free_ray_length)
+
+    def score_free_ray(self, paths: np.ndarray, obstacles: np.ndarray) -> np.ndarray:
+        """
+        Free distance ahead of each rollout end pose along its end heading.
+
+        Average of two corridors: the planning radius itself (keeps a gradient when the
+        robot is already close to an obstacle) and planning radius + free_ray_margin
+        (makes the robot start going around early with a comfortable gap). Each is the
+        travel distance before the corridor touches an obstacle, capped at free_ray_length.
+        """
+        n_paths = paths.shape[0]
+        if obstacles.size == 0:
+            return np.full(n_paths, self.cfg.free_ray_length, dtype=np.float64)
+        r0 = self.planning_collision_radius
+        narrow = self._ray_free_distance(paths, obstacles, r0)
+        wide = self._ray_free_distance(paths, obstacles, r0 + self.cfg.free_ray_margin)
+        return 0.5 * (narrow + wide)
+
     def compute_cmd_detailed(
         self,
         goal_pose: Sequence[float],
@@ -334,6 +403,7 @@ class DWAController:
         allow_stop_zone_escape: bool = False,
         heading_goal: Optional[Sequence[float]] = None,
         use_progress_recovery: bool = False,
+        goal_escape: bool = False,
     ) -> DWADecision:
         """
         Compute optimal (v, w) command and return diagnostic details.
@@ -389,7 +459,7 @@ class DWAController:
                 future_min = np.min(np.hypot(dx, dy), axis=(1, 2))
                 if in_margin_band:
                     anchor = self.band_entry_min if self.band_entry_min is not None else cur_min
-                    active_floor = max(anchor, self.band_floor_radius)
+                    active_floor = max(anchor - self.cfg.band_slack, self.band_floor_radius)
                     safe_mask = future_min >= (active_floor - 1e-6)
                     # If inertia/scan ripple dipped cur_min slightly below anchor (while still
                     # >= band_floor_radius), allow only strictly non-worsening outward moves
@@ -432,7 +502,28 @@ class DWAController:
         safe_obs = clearance[safe_mask]
 
         # Normalize each objective term over safe trajectories only.
-        s_obs = self.normalize_obstacle_scores(safe_obs)
+        if (
+            self.cfg.obs_score_mode == 'free_ray'
+            and not self.cfg.follow_mode
+            and obs.size > 0
+        ):
+            free = self.score_free_ray(safe_paths, obs)
+            span = float(np.max(free) - np.min(free))
+            if span < self.cfg.obs_norm_min_span:
+                s_free = free / self.cfg.free_ray_length
+            else:
+                s_free = normalize_scores(free)
+            # Comfort part: absolute (not min-max) so hugging the planning radius is
+            # always penalised; full score at planning radius + free_ray_margin.
+            s_comfort = np.clip(
+                (safe_obs - self.planning_collision_radius) / max(self.cfg.free_ray_margin, 1e-3),
+                0.0,
+                1.0,
+            )
+            k = self.cfg.free_ray_blend
+            s_obs = k * s_free + (1.0 - k) * s_comfort
+        else:
+            s_obs = self.normalize_obstacle_scores(safe_obs)
 
         if self.cfg.follow_mode:
             s_vel = normalize_scores(self.score_vel_prime(safe_vels, safe_paths, goal))
@@ -505,7 +596,39 @@ class DWAController:
                     + self.cfg.weight_target * s_target
                 )
         else:
-            s_heading = normalize_scores(self.score_heading_angle(safe_paths, goal))
+            if goal_escape and obs.size > 0:
+                # Escape: ignore the goal, head for the most open direction while moving.
+                free = self.score_free_ray(safe_paths, obs)
+                s_free = (
+                    normalize_scores(free)
+                    if float(np.max(free) - np.min(free)) >= self.cfg.obs_norm_min_span
+                    else free / self.cfg.free_ray_length
+                )
+                s_comfort = np.clip(
+                    (safe_obs - self.planning_collision_radius)
+                    / max(self.cfg.free_ray_margin, 1e-3),
+                    0.0,
+                    1.0,
+                )
+                total_scores = (
+                    s_free
+                    + 0.3 * normalize_scores(self.score_vel(safe_vels))
+                    + 0.2 * s_comfort
+                )
+                best_idx = int(np.argmax(total_scores))
+                return DWADecision(
+                    cmd_vel=safe_vels[best_idx].copy(),
+                    all_colliding=False,
+                    num_candidates=n_candidates,
+                    num_safe=n_safe,
+                    best_score=float(total_scores[best_idx]),
+                    best_path=safe_paths[best_idx].copy(),
+                )
+            raw_heading = self.score_heading_angle(safe_paths, goal)
+            if self.cfg.heading_norm == 'absolute':
+                s_heading = raw_heading / np.pi
+            else:
+                s_heading = normalize_scores(raw_heading)
             s_vel = normalize_scores(self.score_vel(safe_vels))
             total_scores = (
                 self.cfg.weight_heading * s_heading
