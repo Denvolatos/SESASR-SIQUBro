@@ -167,10 +167,12 @@ class DWAController:
         self.cfg = config if config is not None else DWAConfig()
         self.sim_steps = max(1, int(round(self.cfg.sim_time / self.cfg.time_granularity)))
         self.band_entry_min: Optional[float] = None
+        self.recovery_spin_dir: Optional[float] = None
 
     def reset_margin_band(self) -> None:
-        """Clear the recorded margin-band entry distance."""
+        """Clear the recorded margin-band entry distance and latched recovery spin."""
         self.band_entry_min = None
+        self.recovery_spin_dir = None
 
     @property
     def collision_radius(self) -> float:
@@ -485,9 +487,31 @@ class DWAController:
 
         n_safe = int(np.sum(safe_mask))
 
-        # If every candidate trajectory collides, stop (or spin in place if recovery enabled).
+        # If every candidate trajectory collides, stop (or spin away from nearest obstacle).
         if n_safe == 0:
-            recovery_w = self.cfg.recovery_ang_vel if self.cfg.enable_recovery_spin else 0.0
+            recovery_w = 0.0
+            if self.cfg.enable_recovery_spin:
+                if self.cfg.follow_mode:
+                    recovery_w = self.cfg.recovery_ang_vel
+                else:
+                    if self.recovery_spin_dir is None:
+                        spin_dir = 1.0
+                        if obs.size > 0:
+                            nearest_idx = int(
+                                np.argmin(np.hypot(obs[:, 0] - pose[0], obs[:, 1] - pose[1]))
+                            )
+                            bearing = float(
+                                normalize_angle(
+                                    np.arctan2(
+                                        obs[nearest_idx, 1] - pose[1],
+                                        obs[nearest_idx, 0] - pose[0],
+                                    ) - pose[2]
+                                )
+                            )
+                            if bearing > 1e-3:
+                                spin_dir = -1.0
+                        self.recovery_spin_dir = spin_dir
+                    recovery_w = self.recovery_spin_dir * abs(self.cfg.recovery_ang_vel)
             return DWADecision(
                 cmd_vel=np.array([0.0, recovery_w], dtype=np.float64),
                 all_colliding=True,
@@ -497,6 +521,7 @@ class DWAController:
                 best_path=None,
             )
 
+        self.recovery_spin_dir = None
         safe_paths = paths[safe_mask]
         safe_vels = velocities[safe_mask]
         safe_obs = clearance[safe_mask]
