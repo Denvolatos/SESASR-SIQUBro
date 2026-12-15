@@ -88,6 +88,10 @@ dwa_node:
 
     # Safety, goal management, and timeouts
     collision_tol: 0.18         # [m] hard-stop surface clearance threshold (in [0.15, 0.25] m)
+    # The robot halts at the first reading inside the stop zone; the run ends with Collision
+    # only after this many consecutive scans. Gazebo noise (sigma 0.03 m) ended 12/4 runs
+    # although the true clearance was 0.32-0.37 m. Set 1 for the 12/3 behaviour.
+    safety_confirm_scans: 3
     # Gazebo tests (11/25): 0.04 m -> 4/7 collisions; 0.10 m -> 0/7 collisions, 8/8 reachable goals
     planning_margin: 0.10       # [m] extra DWA planning buffer over hard stop (0.385 vs 0.285 m)
     band_floor_buffer: 0.03     # [m] margin-band lower floor above hard stop (0.315 m)

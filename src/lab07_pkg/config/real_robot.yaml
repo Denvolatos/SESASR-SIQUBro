@@ -92,6 +92,10 @@ dwa_node:
 
     # Safety, goal management, and timeouts
     collision_tol: 0.20         # [m] hard-stop margin on real robot (in [0.15, 0.25] m)
+    # The robot halts at the first reading inside the stop zone; the run ends with Collision
+    # only after this many consecutive scans. Gazebo noise (sigma 0.03 m) ended 12/4 runs
+    # although the true clearance was 0.32-0.37 m. Set 1 for the 12/3 behaviour.
+    safety_confirm_scans: 3
     # Real arena is narrower (stop=0.305 m, planning=0.405 m); verify on site before tuning
     planning_margin: 0.10       # [m] extra DWA planning buffer over hard stop (verify on real arena)
     band_floor_buffer: 0.03     # [m] margin-band lower floor above hard stop (0.335 m)

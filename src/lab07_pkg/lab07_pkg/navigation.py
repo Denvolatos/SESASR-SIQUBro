@@ -87,6 +87,10 @@ class NavConfig:
     # drive towards the most open direction (heading term ignored) until the robot has
     # moved recovery_exit_dist or recovery_max_sec elapsed. False = original behaviour.
     goal_escape: bool = False
+    # Consecutive LiDAR scans inside the stop zone needed before the run ends with
+    # Collision. The robot already stands still from the first one, so this only keeps a
+    # single noisy scan from ending the run. 1 = original behaviour.
+    safety_confirm_scans: int = 1
     lost_dist: float = 3.0                    # [m] distance threshold for Lost detection
     lost_dist_time_sec: float = 10.0          # [s] continuous time > lost_dist to report Lost
     target_id: int = -1                       # landmark id to follow (-1 = nearest)
@@ -123,6 +127,10 @@ class NavConfig:
         ):
             if getattr(self, name) <= 0.0:
                 raise ValueError(f'{name} must be > 0, got {getattr(self, name)}')
+        if self.safety_confirm_scans < 1:
+            raise ValueError(
+                f'safety_confirm_scans must be >= 1, got {self.safety_confirm_scans}'
+            )
         for name in ('stuck_vel_thresh', 'stuck_dist_margin', 'recovery_exit_margin'):
             if getattr(self, name) < 0.0:
                 raise ValueError(f'{name} must be >= 0, got {getattr(self, name)}')
@@ -250,6 +258,8 @@ class NavigationManager:
         self.stuck_recovery_start_time: Optional[float] = None
         self.stuck_recovery_start_pose: Optional[np.ndarray] = None
         self.goal_escape_active: bool = False
+        self.stop_zone_scans: int = 0
+        self.stop_zone_stamp: Optional[float] = None
         self.far_since: Optional[float] = None
         self.lost_reported: bool = False
 
@@ -304,6 +314,7 @@ class NavigationManager:
         self.stuck_recovery_start_time = None
         self.stuck_recovery_start_pose = None
         self.goal_escape_active = False
+        self.stop_zone_scans = 0
         self.far_since = None
         self.lost_reported = False
         self.dwa.reset_margin_band()
@@ -334,6 +345,7 @@ class NavigationManager:
         self.step_count = 0
         self.stuck_since = None
         self.goal_escape_active = False
+        self.stop_zone_scans = 0
         return True, (
             f'Accepted goal ({coords[0]:.3f}, {coords[1]:.3f}) '
             f"in '{self.nav_cfg.odom_frame}' (from '{info}')"
@@ -623,6 +635,7 @@ class NavigationManager:
             # Exited stop zone cleanly: disable temporary escape recovery.
             self.escape_recovery_active = False
             self.escape_start_dist = None
+            self.stop_zone_scans = 0
         elif self.escape_recovery_active:
             physical_floor = self.dwa.cfg.robot_radius + 0.02
             if self.escape_start_dist is None:
@@ -637,6 +650,21 @@ class NavigationManager:
                 )
             allow_escape = True
         else:
+            # Count scans, not control ticks (15 Hz ticks reuse the same scan).
+            if self.stop_zone_scans == 0 or self.last_scan_stamp != self.stop_zone_stamp:
+                self.stop_zone_scans += 1
+                self.stop_zone_stamp = self.last_scan_stamp
+            if self.stop_zone_scans < self.nav_cfg.safety_confirm_scans:
+                self.last_cmd_vel = np.array([0.0, 0.0], dtype=np.float64)
+                return StepOutput(
+                    cmd_vel=(0.0, 0.0),
+                    publish_cmd=True,
+                    step_count=self.step_count,
+                    warning=(
+                        f'Stop zone reading {min_obs_dist:.3f} m; holding still for '
+                        'the next scan to confirm'
+                    ),
+                )
             return self._finish(
                 RESULT_COLLISION,
                 warning=(
