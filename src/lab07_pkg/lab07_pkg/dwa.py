@@ -58,6 +58,10 @@ class DWAConfig:
     # the band entry distance (never below the band floor), so the robot can round a corner
     # instead of freezing a few millimetres inside the band. 0.0 = original behaviour.
     band_slack: float = 0.0          # [m]
+    # Between the hard stop and the band floor every rollout is rejected, so a robot that
+    # ends up there can never leave. True = allow rollouts that end farther from the
+    # obstacle and never get closer than now. False = original behaviour.
+    outward_below_floor: bool = False
     enable_recovery_spin: bool = False  # optional in-place spin when all paths collide
     recovery_ang_vel: float = 0.4  # [rad/s] recovery spin rate when enabled
 
@@ -453,7 +457,12 @@ class DWAController:
                 allow_stop_zone_escape
                 and (self.cfg.robot_radius + 0.02) <= cur_min < self.band_floor_radius
             )
-            if in_margin_band or in_escape_band:
+            in_floor_gap = (
+                self.cfg.outward_below_floor
+                and not in_escape_band
+                and self.collision_radius <= cur_min < self.band_floor_radius
+            )
+            if in_margin_band or in_escape_band or in_floor_gap:
                 dx = paths[:, 1:, np.newaxis, 0] - obs[np.newaxis, np.newaxis, :, 0]
                 dy = paths[:, 1:, np.newaxis, 1] - obs[np.newaxis, np.newaxis, :, 1]
                 future_min = np.min(np.hypot(dx, dy), axis=(1, 2))
@@ -478,6 +487,16 @@ class DWAController:
                         )
                         outward_or_spin = (end_min > cur_min + 1e-4) | (velocities[:, 0] <= 1e-6)
                         safe_mask = non_worsening & outward_or_spin
+                elif in_floor_gap:
+                    active_floor = cur_min
+                    end_min = np.min(
+                        np.hypot(
+                            paths[:, -1, np.newaxis, 0] - obs[np.newaxis, :, 0],
+                            paths[:, -1, np.newaxis, 1] - obs[np.newaxis, :, 1],
+                        ),
+                        axis=1,
+                    )
+                    safe_mask = (future_min >= cur_min - 1e-6) & (end_min > cur_min + 1e-4)
                 else:
                     active_floor = cur_min
                     safe_mask = future_min >= (cur_min - 1e-6)

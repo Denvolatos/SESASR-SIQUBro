@@ -49,6 +49,7 @@ dwa_node:
     free_ray_margin: 0.10       # [m] wide corridor = planning radius + this (0.25: stuck in 1 m corridors)
     free_ray_blend: 0.7         # 0.7 free-ray + 0.3 comfort clearance
     band_slack: 0.02            # [m] let the robot round a corner inside the margin band
+    outward_below_floor: true   # between hard stop and band floor: may still drive away
     goal_escape: true           # stuck > stuck_time_sec in goal mode -> head for open space
 
     # Task 2 follow-mode shaping
