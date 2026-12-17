@@ -85,6 +85,7 @@ finish() {
     res="$(grep -o 'finished with result: [A-Za-z]*' "${DWA_LOG}" 2> /dev/null | tail -n 1 | awk '{print $NF}')"
     [[ -n "${res}" ]] || res="StoppedByHand"
     echo "$(date +%F_%T),${NAME},${WHAT//,/;},${res}" >> "${BAG_DIR}/r03_trials.csv"
+    sync                         # 12/17: a power loss right after a run emptied the files
     echo "=== ${NAME}: ${res} ==="
     if [[ -f "${BAG}/metadata.yaml" ]]; then echo "bag OK: ${BAG}"; else echo "WARNING: no metadata.yaml in ${BAG}"; fi
 }
