@@ -80,11 +80,17 @@ class SingleTrialRunner(Node):
             self.result = str(msg.data)
 
     def wait_ready(self, timeout_sec: float) -> bool:
-        """Wait until /goal_pose has a subscriber and sensor topics are live."""
+        """Wait until dwa_node listens on /goal_pose (a bag recorder does not count)."""
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.1)
-            if self.goal_pub.get_subscription_count() >= 1 and self.got_gt and self.got_scan:
+            listeners = [
+                info.node_name for info in self.get_subscriptions_info_by_topic('/goal_pose')
+            ]
+            if 'dwa_node' in listeners and self.got_gt and self.got_scan:
+                # Give the DDS link a moment to match before the single publication.
+                for _ in range(10):
+                    rclpy.spin_once(self, timeout_sec=0.1)
                 return True
         return False
 

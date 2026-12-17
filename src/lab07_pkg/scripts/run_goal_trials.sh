@@ -11,6 +11,7 @@
 #   TRIALS=1 ./run_goal_trials.sh            # quick smoke run (1 trial per goal)
 #   INCLUDE_HARD=1 ./run_goal_trials.sh      # also run 4 local-minimum goals
 #   RECORD_BAGS=1 ./run_goal_trials.sh       # record rosbag2 per trial
+#   GOAL_LIST="2.0 1.0;3.5 -3.0" ./run_goal_trials.sh   # only these goals
 
 set -euo pipefail
 
@@ -44,6 +45,9 @@ HARD_GOALS=(
 GOALS=("${REACHABLE_GOALS[@]}")
 if [[ "${INCLUDE_HARD}" == "1" ]]; then
     GOALS+=("${HARD_GOALS[@]}")
+fi
+if [[ -n "${GOAL_LIST:-}" ]]; then
+    IFS=';' read -r -a GOALS <<< "${GOAL_LIST}"
 fi
 
 mkdir -p "${OUT_DIR}"
